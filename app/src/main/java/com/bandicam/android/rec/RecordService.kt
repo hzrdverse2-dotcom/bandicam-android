@@ -52,6 +52,20 @@ class RecordService : Service() {
     )
 
     private var currentKind = ""
+    private var autoStopped = false
+
+    private fun startAgain(kind: Recorder.Kind) {
+        when (kind) {
+            Recorder.Kind.AUDIO -> startForegroundFor("audio") { beginAudio() }
+            // برای ویدیو اندروید اجازهٔ MediaProjection را فقط یک‌بار می‌دهد،
+            // پس ضبط بعدی با دکمهٔ REC از خود برنامه شروع می‌شود.
+            else -> {}
+        }
+    }
+
+    private fun post(block: () -> Unit) {
+        android.os.Handler(mainLooper).postDelayed(block, 800)
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -156,6 +170,13 @@ class RecordService : Service() {
                     override fun onStopped(kind: Recorder.Kind, path: String, elapsedMs: Long) {
                         state.value = state.value.copy(running = false, lastFile = path, elapsedMs = elapsedMs)
                         stopSelf()
+                        // پس از توقف خودکار: ضبط جدید یا خروج
+                        if (autoStopped && Prefs.autoStopAfter == 1) {
+                            autoStopped = false
+                            post { startAgain(kind) }
+                        } else if (autoStopped && Prefs.autoStopAfter == 2) {
+                            autoStopped = false
+                        }
                     }
 
                     override fun onError(kind: Recorder.Kind, message: String) {
@@ -181,6 +202,7 @@ class RecordService : Service() {
 
     private fun beginVideo(code: Int, data: Intent) {
         val rec = Recorder(this)
+        rec.onAutoStop = { autoStopped = true }
         rec.listener = recorder?.listener
         recorder = rec
         rec.startVideo(projectionFrom(code, data)!!, code, data)
@@ -191,6 +213,7 @@ class RecordService : Service() {
 
     private fun beginAudio() {
         val rec = Recorder(this)
+        rec.onAutoStop = { autoStopped = true }
         rec.listener = recorder?.listener
         recorder = rec
         rec.startAudio()
