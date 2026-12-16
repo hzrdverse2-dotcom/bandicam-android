@@ -28,6 +28,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bandicam.android.Prefs
 import com.bandicam.android.ui.theme.Bandi
+import com.bandicam.android.ui.screens.HomeScreen
+import com.bandicam.android.ui.screens.VideoSettingsScreen
+import com.bandicam.android.ui.screens.AudioSettingsScreen
+import com.bandicam.android.ui.screens.LogoSettingsScreen
+import com.bandicam.android.ui.screens.GeneralSettingsScreen
 import com.bandicam.android.ui.theme.BandiTheme
 import com.bandicam.android.ui.theme.Skin
 import kotlinx.coroutines.flow.StateFlow
