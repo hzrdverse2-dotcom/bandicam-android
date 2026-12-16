@@ -40,6 +40,8 @@ class Recorder(private val context: Context) {
     }
 
     var listener: Listener? = null
+    /** وقتی توقف خودکار (زمان/حجم/سکوت) رخ دهد صدا زده می‌شود */
+    var onAutoStop: (() -> Unit)? = null
 
     private var projection: MediaProjection? = null
     private var videoEncoder: MediaCodec? = null
@@ -72,6 +74,9 @@ class Recorder(private val context: Context) {
     private var vidFrames = 0L
     private var vidFpsStart = 0L
     @Volatile private var overlayElapsed = 0L
+    @Volatile var level: Float = 0f
+    @Volatile private var silentSince = 0L
+    private var extraRecords: List<AudioRecord> = emptyList()
 
     val isRunning: Boolean get() = running.get()
 
@@ -87,6 +92,9 @@ class Recorder(private val context: Context) {
             val longSide = maxOf(metrics.widthPixels, metrics.heightPixels)
             val shortSide = minOf(metrics.widthPixels, metrics.heightPixels)
             val targetLong = when (Prefs.videoQuality) {
+                "2160p" -> 3840
+                "1440p" -> 2560
+                "1080p" -> 1920
                 "720p" -> 1280
                 "480p" -> 854
                 else -> 1920
@@ -97,7 +105,7 @@ class Recorder(private val context: Context) {
             screenDensity = density
             frameInterval = (1000L / Prefs.fps.coerceIn(10, 60))
 
-            val (uri, name) = Storage.createMedia(context, "video", "bandicam", "mp4", "video/mp4")
+            val (uri, name) = Storage.createMedia(context, "video", "mp4", "video/mp4")
             outPath = name
 
             // برای MediaStore باید با FileDescriptor کار کنیم
@@ -109,25 +117,31 @@ class Recorder(private val context: Context) {
             }
 
             // ---- ویدیو
-            val vFormat = MediaFormat.createVideoFormat("video/avc", outWidth, outHeight).apply {
+            val vMime = if (Prefs.videoCodec == "H.265") MediaFormat.MIMETYPE_VIDEO_HEVC
+                        else MediaFormat.MIMETYPE_VIDEO_AVC
+            val vFormat = MediaFormat.createVideoFormat(vMime, outWidth, outHeight).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, Prefs.bitrateMbps * 1_000_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, Prefs.fps.coerceIn(10, 60))
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
-            videoEncoder = MediaCodec.createEncoderByType("video/avc")
+            videoEncoder = runCatching { MediaCodec.createEncoderByType(vMime) }.getOrElse {
+                // اگر H.265 پشتیبانی نشد، به H.264 برمی‌گردیم
+                MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            }
             videoEncoder!!.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val inputSurface = videoEncoder!!.createInputSurface()
             videoEncoder!!.start()
 
             // ---- صدا (اختیاری)
-            val hasMic = Prefs.micOn && ContextCompat.checkSelfPermission(
+            val hasMic = Prefs.recordSound && Prefs.micOn && ContextCompat.checkSelfPermission(
                 context, Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
-            val wantInternal = Prefs.internalOn && Build.VERSION.SDK_INT >= 29
+            val wantInternal = Prefs.recordSound && Prefs.internalOn && Build.VERSION.SDK_INT >= 29
             if (hasMic || wantInternal) {
-                val aFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 2).apply {
-                    setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+                val ch = if (Prefs.micMono) 1 else 2
+                val aFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, Prefs.audioFreq, ch).apply {
+                    setInteger(MediaFormat.KEY_BIT_RATE, Prefs.audioBitrate * 1000)
                     setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
                 }
@@ -213,10 +227,10 @@ class Recorder(private val context: Context) {
     }.also { it.start() }
 
     private fun startAudioThreads() {
-        val hasMic = Prefs.micOn && ContextCompat.checkSelfPermission(
+        val hasMic = Prefs.recordSound && Prefs.micOn && ContextCompat.checkSelfPermission(
             context, Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
-        val wantInternal = Prefs.internalOn && Build.VERSION.SDK_INT >= 29
+        val wantInternal = Prefs.recordSound && Prefs.internalOn && Build.VERSION.SDK_INT >= 29
 
         fun buildRecord(source: Int): AudioRecord? = try {
             val minBuf = AudioRecord.getMinBufferSize(44100, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
@@ -344,12 +358,38 @@ class Recorder(private val context: Context) {
         muxerStarted = true
     }
 
+    /** بررسی توقف خودکار بر اساس تنظیمات Auto Complete Recording */
+    private fun autoStopCheck(kind: Kind) {
+        if (kind != Kind.VIDEO && kind != Kind.AUDIO) return
+        when (Prefs.autoStopMode) {
+            1 -> {
+                val limit = Prefs.autoStopMinutes * 60_000L
+                if (limit > 0 && System.currentTimeMillis() - startTime >= limit) { onAutoStop?.invoke(); stop() }
+            }
+            2 -> {
+                val limit = Prefs.autoStopMb.toLong() * 1024 * 1024
+                if (limit > 0 && writtenBytes >= limit) { onAutoStop?.invoke(); stop() }
+            }
+            3 -> {
+                if (silentSince == 0L && level < 0.01f) silentSince = System.currentTimeMillis()
+                if (level >= 0.01f) silentSince = 0L
+                val sec = Prefs.autoStopSilenceSec.toLong() * 1000
+                if (silentSince > 0 && sec > 0 && System.currentTimeMillis() - silentSince >= sec) {
+                    silentSince = 0L
+                    onAutoStop?.invoke()
+                    stop()
+                }
+            }
+        }
+    }
+
     private fun startProgress(kind: Kind) = Thread {
         while (running.get()) {
             Thread.sleep(500)
             val el = System.currentTimeMillis() - startTime
             overlayElapsed = el
             listener?.onProgress(kind, el, writtenBytes)
+            runCatching { autoStopCheck(kind) }
         }
     }.also { it.start() }
 
@@ -366,21 +406,34 @@ class Recorder(private val context: Context) {
                 listener?.onError(kind, "اجازهٔ میکروفن داده نشده است")
                 return
             }
-            val source = if (Prefs.audioSource == "internal" && Build.VERSION.SDK_INT >= 29)
-                MediaRecorder.AudioSource.REMOTE_SUBMIX else MediaRecorder.AudioSource.MIC
-            val rec = AudioRecord(
-                source, 44100, AudioFormat.CHANNEL_IN_STEREO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(AudioRecord.getMinBufferSize(44100, AudioFormat.CHANNEL_IN_STEREO,
-                    AudioFormat.ENCODING_PCM_16BIT), 8192) * 2
-            )
+            val wantInternal = (Prefs.audioSource != "mic") && Build.VERSION.SDK_INT >= 29
+            val src = if (Prefs.audioSource == "internal") MediaRecorder.AudioSource.REMOTE_SUBMIX
+            else MediaRecorder.AudioSource.MIC
+
+            val freq = Prefs.audioFreq
+            val chMask = if (Prefs.micMono) AudioFormat.CHANNEL_IN_MONO else AudioFormat.CHANNEL_IN_STEREO
+            val chCount = if (Prefs.micMono) 1 else 2
+            val minBuf = AudioRecord.getMinBufferSize(freq, chMask, AudioFormat.ENCODING_PCM_16BIT)
+            val rec = AudioRecord(src, freq, chMask, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuf, 8192) * 2)
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                listener?.onError(kind, "میکروفن در دسترس نیست")
+                listener?.onError(kind, "منبع صدا در دسترس نیست (میکروفن را بررسی کنید)")
                 return
             }
-            val ext = if (Prefs.audioFormat == "wav") "wav" else "m4a"
+            var internalRec: AudioRecord? = null
+            if (wantInternal) {
+                internalRec = runCatching {
+                    AudioRecord(MediaRecorder.AudioSource.REMOTE_SUBMIX, freq, chMask,
+                        AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, 8192) * 2)
+                }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+            }
+
+            // MP3 در اندروید کدک ضبط ندارد؛ AAC در ظرف M4A ذخیره می‌شود
+            // و در صورت انتخاب MP3، فایل با پسوند m4a ساخته می‌شود.
+            val format = Prefs.audioFormat.lowercase()
+            val ext = if (format == "wav") "wav" else "m4a"
             val mime = if (ext == "wav") "audio/wav" else "audio/mp4"
-            val (uri, name) = Storage.createMedia(context, "audio", "bandicam_audio", ext, mime)
+            val (uri, name) = Storage.createMedia(context, "audio", ext, mime)
             outPath = name
             startTime = System.currentTimeMillis()
             writtenBytes = 0
@@ -388,39 +441,46 @@ class Recorder(private val context: Context) {
             listener?.onStarted(kind)
 
             val afd = context.contentResolver.openFileDescriptor(uri, "rw")
-            val fos = if (afd != null) java.io.FileOutputStream(afd.fileDescriptor)
-            else java.io.FileOutputStream(uri.path!!)
+            val fos: java.io.OutputStream =
+                if (afd != null) java.io.FileOutputStream(afd.fileDescriptor)
+                else java.io.FileOutputStream(uri.path!!)
 
+            rec.startRecording()
+            internalRec?.let { runCatching { it.startRecording() } }
+
+            // --- WAV: مستقیم روی دیسک
             if (ext == "wav") {
                 val wav = java.io.DataOutputStream(java.io.BufferedOutputStream(fos, 1 shl 16))
                 wav.writeBytes("RIFF"); wav.writeInt(0); wav.writeBytes("WAVE")
-                wav.writeBytes("fmt "); wav.writeInt(16); wav.writeShort(1); wav.writeShort(2)
-                wav.writeInt(44100); wav.writeInt(44100 * 4); wav.writeShort(4); wav.writeShort(16)
+                wav.writeBytes("fmt "); wav.writeInt(16); wav.writeShort(1); wav.writeShort(chCount)
+                wav.writeInt(freq); wav.writeInt(freq * chCount * 2)
+                wav.writeShort(chCount * 2); wav.writeShort(16)
                 wav.writeBytes("data"); wav.writeInt(0)
                 wavOut = wav
-                rec.startRecording()
-                Thread {
-                    val buf = ShortArray(2048)
-                    val bytes = ByteArray(4096)
+                audioThreads.add(Thread {
+                    val buf = ShortArray(4096)
+                    val bytes = ByteArray(8192)
                     try {
                         while (running.get()) {
                             val n = rec.read(buf, 0, buf.size)
                             if (n <= 0) continue
+                            val gain = Prefs.micGain
                             var bi = 0
                             for (i in 0 until n) {
-                                val s = (buf[i] * Prefs.micGain).toInt().coerceIn(-32768, 32767)
-                                bytes[bi++] = (s and 0xFF).toByte()
-                                bytes[bi++] = ((s shr 8) and 0xFF).toByte()
+                                val v = (buf[i] * gain).toInt().coerceIn(-32768, 32767)
+                                bytes[bi++] = (v and 0xFF).toByte()
+                                bytes[bi++] = ((v shr 8) and 0xFF).toByte()
                             }
                             wav.write(bytes, 0, bi)
                             writtenBytes += bi
+                            level = levelOf(buf, n)
                         }
                     } catch (_: Throwable) {}
-                    runCatching { rec.stop(); rec.release() }
-                }.start()
+                }.also { it.start() })
             } else {
+                // --- M4A (AAC)
                 val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-                val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 2).apply {
+                val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, freq, chCount).apply {
                     setInteger(MediaFormat.KEY_BIT_RATE, Prefs.audioBitrate * 1000)
                     setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
@@ -432,21 +492,36 @@ class Recorder(private val context: Context) {
                 muxer = amux
                 audioTrack = -1
                 muxerStarted = false
-                rec.startRecording()
-                Thread {
+
+                audioThreads.add(Thread {
                     val buf = ShortArray(2048)
                     try {
                         while (running.get()) {
                             val n = rec.read(buf, 0, buf.size)
                             if (n <= 0) continue
                             pushPcm(buf, n, Prefs.micGain)
+                            level = levelOf(buf, n)
                         }
                     } catch (_: Throwable) {}
-                    runCatching { rec.stop(); rec.release() }
-                }.start()
-                // drain into muxer
-                Thread {
+                }.also { it.start() })
+
+                if (internalRec != null) {
+                    audioThreads.add(Thread {
+                        val buf = ShortArray(2048)
+                        try {
+                            while (running.get()) {
+                                val n = internalRec.read(buf, 0, buf.size)
+                                if (n <= 0) continue
+                                pushPcm(buf, n, Prefs.internalGain)
+                            }
+                        } catch (_: Throwable) {}
+                    }.also { it.start() })
+                }
+
+                audioThreads.add(Thread {
                     val info = MediaCodec.BufferInfo()
+                    val startNs = System.nanoTime()
+                    var samples = 0L
                     try {
                         while (running.get()) {
                             val inIdx = enc.dequeueInputBuffer(10_000)
@@ -459,16 +534,18 @@ class Recorder(private val context: Context) {
                                         val chunk = pcmQueue.removeFirst()
                                         val bytes = ByteArray(chunk.size * 2)
                                         var bi = 0
-                                        for (s in chunk) {
-                                            bytes[bi++] = (s.toInt() and 0xFF).toByte()
-                                            bytes[bi++] = ((s.toInt() shr 8) and 0xFF).toByte()
+                                        for (x in chunk) {
+                                            bytes[bi++] = (x.toInt() and 0xFF).toByte()
+                                            bytes[bi++] = ((x.toInt() shr 8) and 0xFF).toByte()
                                         }
                                         val use = minOf(bytes.size, ib.remaining())
                                         ib.put(bytes, 0, use)
                                         total += use
                                     }
                                 }
-                                enc.queueInputBuffer(inIdx, 0, total, System.currentTimeMillis() * 1000, 0)
+                                samples += total / (2 * chCount)
+                                val pts = samples * 1_000_000L / freq
+                                enc.queueInputBuffer(inIdx, 0, total, pts, 0)
                             }
                             val oi = enc.dequeueOutputBuffer(info, 10_000)
                             if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -486,14 +563,26 @@ class Recorder(private val context: Context) {
                             }
                         }
                     } catch (_: Throwable) {}
-                }.start()
+                }.also { it.start() })
             }
+
+            // میکروفن اصلی را در stop رها می‌کنیم
+            extraRecords = listOfNotNull(rec, internalRec)
             startProgress(kind)
         } catch (t: Throwable) {
             Log.e("Bandi", "startAudio failed", t)
             cleanup(); running.set(false)
             listener?.onError(kind, t.message ?: "خطا در ضبط صدا")
         }
+    }
+
+    private fun levelOf(buf: ShortArray, n: Int): Float {
+        var peak = 0
+        for (i in 0 until n) {
+            val a = kotlin.math.abs(buf[i].toInt())
+            if (a > peak) peak = a
+        }
+        return (peak / 32768f).coerceIn(0f, 1f)
     }
 
     // ---------------------------------------------------------------- OVERLAY
@@ -603,6 +692,8 @@ class Recorder(private val context: Context) {
         audioEncoder = null
         runCatching { wavOut?.close() }
         wavOut = null
+        extraRecords.forEach { r -> runCatching { r.stop() }; runCatching { r.release() } }
+        extraRecords = emptyList()
         runCatching { overlayDisplay?.release() }
         overlayDisplay = null
         runCatching { overlayReader?.close() }
@@ -646,7 +737,7 @@ class Recorder(private val context: Context) {
                     val cropped = android.graphics.Bitmap.createBitmap(bmp, 0, 0, w, h)
                     val png = Prefs.imageFormat != "jpg"
                     val (uri, name) = Storage.createMedia(
-                        context, "image", "bandicam_img",
+                        context, "image",
                         if (png) "png" else "jpg",
                         if (png) "image/png" else "image/jpeg"
                     )
