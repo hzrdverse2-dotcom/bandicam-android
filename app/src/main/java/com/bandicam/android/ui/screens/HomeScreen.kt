@@ -27,6 +27,7 @@ import com.bandicam.android.Prefs
 import com.bandicam.android.rec.RecordService
 import com.bandicam.android.rec.Storage
 import com.bandicam.android.ui.components.*
+import com.bandicam.android.ui.theme.Bandi
 
 @Composable
 fun HomeScreen(
@@ -82,7 +83,7 @@ fun HomeScreen(
         Spacer(Modifier.height(10.dp))
 
         // ---- گزینه‌های حالت ضبط، دقیقاً مثل ردیف mode_*.png
-        ModeRow(AppMode.SCREEN, mode) { mode = it }
+        ModeRow(mode) { mode = it }
         Spacer(Modifier.height(8.dp))
 
         // ---- پنل اصلی: دکمهٔ بزرگ REC / STOP
