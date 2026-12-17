@@ -20,7 +20,12 @@ import com.bandicam.android.Prefs
 import com.bandicam.android.rec.RecordService
 import com.bandicam.android.rec.Storage
 import com.bandicam.android.ui.components.SkinTimer
-import com.bandicam.android.ui.screens.*
+import com.bandicam.android.ui.screens.HomeScreen
+import com.bandicam.android.ui.screens.VideoSettingsScreen
+import com.bandicam.android.ui.screens.AudioSettingsScreen
+import com.bandicam.android.ui.screens.ImageSettingsScreen
+import com.bandicam.android.ui.screens.GeneralSettingsScreen
+import com.bandicam.android.ui.screens.InfoScreen
 import com.bandicam.android.ui.theme.Bandi
 import com.bandicam.android.ui.theme.Skin
 import kotlinx.coroutines.flow.StateFlow
