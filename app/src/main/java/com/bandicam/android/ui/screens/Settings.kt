@@ -105,7 +105,7 @@ fun AudioSettingsScreen() {
         SkinSection("Audio output format")
         SkinRadio(Prefs.audioFormat == "m4a", "M4A — AAC (کیفیت بالا، حجم کم)") { Prefs.audioFormat = "m4a" }
         SkinRadio(Prefs.audioFormat == "wav", "WAV — بدون فشرده‌سازی") { Prefs.audioFormat = "wav" }
-        SkinRadio(Prefs.audioFormat == "mp3", "MP3 — سازگار با همهٔ پخش‌کننده‌ها (M4A ذخیره می‌شود)") {
+        SkinRadio(Prefs.audioFormat == "mp3", "MP3 — با کدگذار LAME (سازگار با همهٔ پخش‌کننده‌ها)") {
             Prefs.audioFormat = "mp3"
         }
 
