@@ -76,6 +76,7 @@ class Recorder(private val context: Context) {
     @Volatile private var overlayElapsed = 0L
     @Volatile var level: Float = 0f
     @Volatile private var silentSince = 0L
+    private var mp3Out: Mp3Encoder? = null
     private var extraRecords: List<AudioRecord> = emptyList()
 
     val isRunning: Boolean get() = running.get()
@@ -428,11 +429,18 @@ class Recorder(private val context: Context) {
                 }.getOrNull()?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
             }
 
-            // MP3 در اندروید کدک ضبط ندارد؛ AAC در ظرف M4A ذخیره می‌شود
-            // و در صورت انتخاب MP3، فایل با پسوند m4a ساخته می‌شود.
+            // سه قالب واقعی: MP3 (کدگذار LAME)، WAV و M4A (AAC سیستمی)
             val format = Prefs.audioFormat.lowercase()
-            val ext = if (format == "wav") "wav" else "m4a"
-            val mime = if (ext == "wav") "audio/wav" else "audio/mp4"
+            val ext = when (format) {
+                "wav" -> "wav"
+                "mp3" -> "mp3"
+                else -> "m4a"
+            }
+            val mime = when (ext) {
+                "wav" -> "audio/wav"
+                "mp3" -> "audio/mpeg"
+                else -> "audio/mp4"
+            }
             val (uri, name) = Storage.createMedia(context, "audio", ext, mime)
             outPath = name
             startTime = System.currentTimeMillis()
@@ -448,8 +456,32 @@ class Recorder(private val context: Context) {
             rec.startRecording()
             internalRec?.let { runCatching { it.startRecording() } }
 
-            // --- WAV: مستقیم روی دیسک
-            if (ext == "wav") {
+            // --- MP3: کدگذار واقعی LAME
+            if (ext == "mp3") {
+                // LAME حداکثر 48kHz را پشتیبانی می‌کند
+                val mp3 = Mp3Encoder(fos, freq.coerceAtMost(48000), chCount, Prefs.audioBitrate)
+                mp3Out = mp3
+                audioThreads.add(Thread {
+                    val buf = ShortArray(4096)
+                    val bytes = ByteArray(8192)
+                    try {
+                        while (running.get()) {
+                            val n = rec.read(buf, 0, buf.size)
+                            if (n <= 0) continue
+                            val gain = Prefs.micGain
+                            var bi = 0
+                            for (i in 0 until n) {
+                                val v = (buf[i] * gain).toInt().coerceIn(-32768, 32767)
+                                bytes[bi++] = (v and 0xFF).toByte()
+                                bytes[bi++] = ((v shr 8) and 0xFF).toByte()
+                            }
+                            mp3.write(bytes, 0, bi)
+                            writtenBytes = mp3.bytesWritten()
+                            level = levelOf(buf, n)
+                        }
+                    } catch (_: Throwable) {}
+                }.also { it.start() })
+            } else if (ext == "wav") {
                 val wav = java.io.DataOutputStream(java.io.BufferedOutputStream(fos, 1 shl 16))
                 wav.writeBytes("RIFF"); wav.writeInt(0); wav.writeBytes("WAVE")
                 wav.writeBytes("fmt "); wav.writeInt(16); wav.writeShort(1); wav.writeShort(chCount)
@@ -692,6 +724,8 @@ class Recorder(private val context: Context) {
         audioEncoder = null
         runCatching { wavOut?.close() }
         wavOut = null
+        runCatching { mp3Out?.close() }
+        mp3Out = null
         extraRecords.forEach { r -> runCatching { r.stop() }; runCatching { r.release() } }
         extraRecords = emptyList()
         runCatching { overlayDisplay?.release() }
