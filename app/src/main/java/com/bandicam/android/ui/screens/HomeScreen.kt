@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -230,7 +231,7 @@ private fun ModeButton(res: Int, label: String, selected: Boolean, onClick: () -
 }
 
 @Composable
-private fun VolumeRow(icon: Int, label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+private fun RowScope.VolumeRow(icon: Int, label: String, on: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.weight(1f).height(34.dp)
             .clip(RoundedCornerShape(2.dp))
