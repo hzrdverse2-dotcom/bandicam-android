@@ -62,5 +62,8 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.3.4")
     implementation("androidx.camera:camera-view:1.3.4")
 
+    // کدگذار MP3 واقعی LAME (پورت جاوا) — تولید فایل .mp3
+    implementation(files("libs/lame-3.98.4.jar"))
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
