@@ -59,7 +59,7 @@ object Skin {
     val REC = com.bandicam.android.R.drawable.btn_record
     val REC_ON = com.bandicam.android.R.drawable.btn_record_2
     val CAPTURE = com.bandicam.android.R.drawable.btn_capture
-    val CAPTURE_ON = com.bandicam.android.R.drawable.btn_capture_2
+    val CAPTURE_ON = com.bandicam.android.R.drawable.btn_capture
     val PAUSE = com.bandicam.android.R.drawable.btn_pause
     val REC_BG = com.bandicam.android.R.drawable.rec_bg
     val FPS_BG = com.bandicam.android.R.drawable.fps_bg
